@@ -33,24 +33,34 @@ def clean(row):
     return {k: v for k, v in row.items() if k not in SECRET_COLUMNS}
 
 
+def bulk_insert(conn, table, rows, size=500):
+    """Send rows in chunks: one network round trip per chunk, not per row."""
+    if not rows:
+        return
+    for start in range(0, len(rows), size):
+        chunk = rows[start:start + size]
+        conn.execute(insert(T[table]).values(chunk).on_conflict_do_nothing())
+        if len(rows) > size:
+            print(f"  {table}: {min(start + size, len(rows))}/{len(rows)}", flush=True)
+
+
 def save_raw(conn, name, df):
     """Keep an untouched copy of every row (minus secrets) in raw_rows."""
     rows = [
         {"source_file": name + ".csv", "source_row": i + 2, "data": clean(r)}
         for i, r in enumerate(df.to_dict("records"))   # row 1 is the header
     ]
-    conn.execute(insert(T["raw_rows"]).on_conflict_do_nothing(), rows)
+    bulk_insert(conn, "raw_rows", rows)
 
 
 def reject(conn, name, bad):
     """Record refused rows, with the reason, in ingestion_attempts."""
-    if bad:
-        conn.execute(insert(T["ingestion_attempts"]).on_conflict_do_nothing(), [
-            {"claimed_device_id": r.get("device_id"), "payload": clean(r),
-             "source_file": name + ".csv", "source_row": n,
-             "outcome": "invalid", "reason": why}
-            for n, r, why in bad
-        ])
+    bulk_insert(conn, "ingestion_attempts", [
+        {"claimed_device_id": r.get("device_id"), "payload": clean(r),
+         "source_file": name + ".csv", "source_row": n,
+         "outcome": "invalid", "reason": why}
+        for n, r, why in bad
+    ])
 
 
 def load_users(conn):
@@ -62,8 +72,7 @@ def load_users(conn):
             good.append(r)
         else:
             bad.append((i + 2, r, "unknown role"))
-    if good:
-        conn.execute(insert(T["users"]).on_conflict_do_nothing(), good)
+    bulk_insert(conn, "users", good)
     reject(conn, "users", bad)
     print(f"users: {len(good)} passed checks, {len(bad)} rejected")
 
@@ -98,8 +107,7 @@ def load_mothers(conn):
                 "delivery_location": r["delivery_location"],
                 "registered_on": registered,
             })
-    if good:
-        conn.execute(insert(T["mothers"]).on_conflict_do_nothing(), good)
+    bulk_insert(conn, "mothers", good)
     reject(conn, "mothers", bad)
     print(f"mothers: {len(good)} passed checks, {len(bad)} rejected")
 
@@ -145,9 +153,8 @@ def load_devices(conn):
             "device_id": r["device_id"], "mother_id": r["mother_id"],
             "assigned_at": assigned_at, "unassigned_at": None,
         })
-    if devices:
-        conn.execute(insert(T["devices"]).on_conflict_do_nothing(), devices)
-        conn.execute(insert(T["device_assignments"]).on_conflict_do_nothing(), assignments)
+    bulk_insert(conn, "devices", devices)
+    bulk_insert(conn, "device_assignments", assignments)
     reject(conn, "devices", bad)
     print(f"devices: {len(devices)} passed checks, {len(bad)} rejected")
 
@@ -182,8 +189,7 @@ def load_followups(conn):
                 "scheduled_day": day, "due_date": due,
                 "status": r["status"], "completed_at": done,
             })
-    if good:
-        conn.execute(insert(T["followups"]).on_conflict_do_nothing(), good)
+    bulk_insert(conn, "followups", good)
     reject(conn, "followups", bad)
     print(f"followups: {len(good)} passed checks, {len(bad)} rejected")
 
@@ -214,8 +220,7 @@ def load_device_events(conn):
                 "event_type": r["event_type"], "occurred_at": when,
                 "details": extra,
             })
-    if good:
-        conn.execute(insert(T["device_events"]).on_conflict_do_nothing(), good)
+    bulk_insert(conn, "device_events", good)
     reject(conn, "device_events", bad)
     print(f"device_events: {len(good)} passed checks, {len(bad)} rejected")
 
@@ -256,8 +261,7 @@ def load_access_logs(conn):
                 "allowed": r["access_result"] == "allowed",
                 "occurred_at": when,
             })
-    if good:
-        conn.execute(insert(T["access_logs"]).on_conflict_do_nothing(), good)
+    bulk_insert(conn, "access_logs", good)
     reject(conn, "access_requests", bad)
     print(f"access_logs: {len(good)} passed checks, {len(bad)} rejected")
 
